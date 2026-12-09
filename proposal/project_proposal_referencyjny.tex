@@ -1,0 +1,145 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[polish]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{geometry}
+\geometry{top=2.5cm, bottom=2.5cm, left=2.3cm, right=2.3cm}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{titlesec}
+\usepackage{xcolor}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=black,
+    urlcolor=blue
+}
+
+\titleformat{\section}{\large\bfseries}{\Roman{section}.}{0.7em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries}{\alph{subsection})}{0.5em}{}
+
+\begin{document}
+
+\begin{center}
+    {\Large \textbf{PROPOZYCJA PROJEKTU BADAWCZO-IMPLEMENTACYJNEGO}}\\[0.4em]
+    {\large Przedmiot: \textit{Uczenie Głębokie} -- Studia Magisterskie}\\[1.2em]
+    
+    \rule{\textwidth}{1pt}\\[0.6em]
+    {\LARGE \textbf{Badanie wpływu Rotary Position Embeddings na odporność Audio Spectrogram Transformera na przesunięcia częstotliwościowe}}\\[0.4em]
+    \rule{\textwidth}{1pt}
+\end{center}
+
+\vspace{0.8em}
+
+\noindent \textbf{Autorzy:} Zespół projektowy \hfill \textbf{Data:} \today \\
+\textbf{Typ projektu:} Analiza architektoniczna i badanie odporności OOD \hfill \textbf{Środowisko:} PyTorch / Hugging Face
+
+\vspace{1em}
+
+\section{Definicja problemu i hipoteza badawcza}
+
+\subsection*{Wprowadzenie}
+Architektury transformatorowe są obecnie szeroko wykorzystywane w zadaniach przetwarzania sygnałów audio. Jednym z najbardziej znanych modeli tego typu jest \textbf{Audio Spectrogram Transformer (AST)}, który przetwarza spektrogramy log-Mel jako dwuwymiarowe obrazy podzielone na regularną siatkę tokenów.
+
+W standardowej implementacji AST wykorzystywane są bezwzględne osadzenia pozycyjne (\textit{Absolute Position Embeddings}, APE), odziedziczone bezpośrednio z architektury Vision Transformer (ViT). Takie rozwiązanie sprawdza się w wielu standardowych zadaniach klasyfikacji audio, jednak może utrudniać generalizację w sytuacji, gdy ten sam wzorzec harmoniczny pojawia się w innym zakresie częstotliwości.
+
+W przypadku sygnałów muzycznych zmiana wysokości dźwięku (\textit{pitch-shift}) powoduje przesunięcie widma wzdłuż osi częstotliwości przy zachowaniu wielu relacji harmonicznych odpowiedzialnych za percepcję barwy instrumentu. Powstaje więc pytanie, czy model wykorzystujący kodowanie względne będzie bardziej odporny na takie przesunięcia niż model wykorzystujący kodowanie bezwzględne.
+
+Projekt ma charakter empirycznego badania architektury modelu neuronowego i koncentruje się na analizie wpływu sposobu kodowania pozycji na odporność transformera audio na przesunięcia częstotliwościowe.
+
+\subsection*{Hipoteza badawcza}
+W ramach projektu weryfikowana będzie następująca hipoteza:
+\begin{quote}
+\textit{\textbf{Hipoteza:} Zastąpienie mechanizmu Absolute Position Embeddings mechanizmem Rotary Position Embeddings (RoPE) w modelu Audio Spectrogram Transformer pozwoli ograniczyć spadek skuteczności klasyfikacji po dużych przesunięciach wysokości dźwięku, bez istotnego pogorszenia wyników dla danych niezmodyfikowanych.}
+\end{quote}
+
+\section{Przegląd literatury}
+
+Punktem wyjścia projektu jest model \textbf{Audio Spectrogram Transformer (AST)} zaproponowany przez Gonga i współpracowników (2021), który z powodzeniem przeniósł architekturę Vision Transformer do problemów klasyfikacji audio, osiągając wysokie wyniki na zbiorach AudioSet i ESC-50.
+
+AST wykorzystuje spektrogramy log-Mel oraz klasyczne bezwzględne kodowanie pozycji (APE). W literaturze wskazywano już wcześniej, że sposób reprezentacji pozycji może mieć istotny wpływ na zdolność transformera do generalizacji poza rozkład treningowy (\textit{Out-of-Distribution}, OOD). W przypadku sygnałów fonicznych sztywne wektory APE zmuszają sieć do zapamiętywania bezwzględnych współrzędnych pasm widma, co stoi w sprzeczności z naturą interwałów muzycznych.
+
+\textbf{Rotary Position Embedding (RoPE)}, zaproponowany przez Su i współpracowników w modelu RoFormer (2024), umożliwia kodowanie informacji pozycyjnej bezpośrednio w iloczynie skalarnym wektorów Query i Key za pomocą macierzy rotacji fazowej. W praktyce prowadzi to do większego nacisku na relacje względne pomiędzy tokenami niż na ich pozycje absolutne:
+\begin{equation}
+\langle \text{RoPE}(\mathbf{q}, m), \, \text{RoPE}(\mathbf{k}, n) \rangle = \mathbf{q}^T \mathbf{R}_{\Theta, m-n} \mathbf{k}.
+\end{equation}
+
+W ostatnich latach podobne techniki zostały zaadaptowane również do architektur wizyjnych (m.in. 2D RoPE w nowszych odmianach ViT), jednak ich wpływ na odporność modeli audio na przesunięcia częstotliwościowe pozostaje słabo zbadany. Niniejszy projekt stanowi próbę empirycznej odpowiedzi na pytanie, czy korzyści obserwowane dla kodowań względnych mogą zostać wykorzystane również w transformatorach audio.
+
+\section{Plan eksperymentów i architektura}
+
+\subsection*{Dane}
+W eksperymencie wykorzystany zostanie zbiór **NSynth** (Engel et al., 2017), zawierający nagrania pojedynczych dźwięków instrumentów muzycznych wraz z metadanymi dotyczącymi wysokości dźwięku (\textit{MIDI pitch}) i typu instrumentu.
+
+Projekt skoncentruje się na klasyfikacji wybranych klas instrumentów reprezentujących różne charakterystyki widmowe i bogatą strukturę alikwotów (np. \textit{Bass}, \textit{Brass}, \textit{Guitar}, \textit{Keyboard}). W celu ograniczenia ryzyka przecieku informacji o wysokości dźwięku pomiędzy zbiorem treningowym i testowym planowane jest uwzględnienie wartości \textit{pitch} podczas podziału danych (\textit{stratified split} względem wysokości dźwięku).
+
+\subsection*{Model bazowy}
+Punktem odniesienia będzie pretrenowany model:
+\begin{center}
+\texttt{ASTForAudioClassification} (checkpoint \texttt{MIT/ast-finetuned-audioset-10-10-0.4593})
+\end{center}
+udostępniony w bibliotece Hugging Face. Zastosowany zostanie **transfer learning** (dostrojenie istniejącego ekstraktora cech z podmianą głowicy liniowej), dzięki czemu możliwe będzie przeprowadzenie pełnego zestawu eksperymentów przy umiarkowanych wymaganiach obliczeniowych (GPU z 6--8 GB VRAM).
+
+\subsection*{Warianty eksperymentalne}
+W celu rzetelnego porównania zestawione zostaną trzy warianty:
+\begin{itemize}[leftmargin=2em]
+    \item \textbf{Model A (Baseline):} Standardowy AST wykorzystujący oryginalne Absolute Position Embeddings (APE).
+    \item \textbf{Model B (Baseline + Augmentacja):} AST z APE trenowany z wykorzystaniem augmentacji \textit{PitchShift} (`torchaudio.transforms.PitchShift`). Celem tego wariantu jest sprawdzenie, czy zwiększenie odporności na przesunięcia można osiągnąć wyłącznie poprzez modyfikację danych treningowych.
+    \item \textbf{Model C (RoPE):} AST z usuniętymi Absolute Position Embeddings oraz zaimplementowanym mechanizmem Rotary Position Embeddings wprowadzonym bezpośrednio do warstw Self-Attention. W tym wariancie modyfikowana jest sama architektura modelu, a nie dane treningowe.
+\end{itemize}
+
+\subsection*{Ewaluacja}
+Odporność modeli zostanie oceniona na zbiorze testowym dla zróżnicowanych poziomów przesunięcia wysokości dźwięku:
+\begin{equation}
+\Delta s \in \{-12, \, -8, \, -4, \, 0, \, +4, \, +8, \, +12\} \text{ półtonów}.
+\end{equation}
+Dla każdej wartości przesunięcia obliczone zostaną:
+\begin{itemize}[noitemsep]
+    \item **Accuracy** (dokładność klasyfikacji),
+    \item **Macro F1-Score** (średnia zbalansowana).
+\end{itemize}
+Wyniki zostaną przedstawione w formie wykresów degradacji skuteczności w funkcji wielkości przesunięcia (\textit{Pitch Shift vs Accuracy}).
+
+\section{Wymagania projektu}
+
+\subsection*{Wymagania minimalne (MVP)}
+\begin{enumerate}[noitemsep, leftmargin=2em]
+    \item Przygotowanie powtarzalnego potoku danych (\textit{pipeline}) dla podzbioru NSynth.
+    \item Uruchomienie i pomyślne dostrojenie modelu AST na wybranym podzbiorze danych.
+    \item Odtworzenie i zmierzenie wyników bazowego modelu z APE (Model A).
+    \item Implementacja potoku augmentacji \textit{PitchShift} w procesie treningowym.
+    \item Przeprowadzenie eksperymentów i ewaluacji OOD dla Modelu A oraz Modelu B.
+\end{enumerate}
+
+\subsection*{Wymagania końcowe (Wersja docelowa)}
+\begin{enumerate}[noitemsep, leftmargin=2em]
+    \item Implementacja modułu Rotary Position Embeddings w warstwach Self-Attention modelu AST (Model C).
+    \item Stabilny fine-tuning modelu AST z RoPE z zachowaniem wysokiej dokładności na danych niemodyfikowanych.
+    \item Przeprowadzenie pełnej ewaluacji porównawczej dla wszystkich trzech wariantów (Model A vs B vs C) w siatce przesunięć $\Delta s \in [-12, +12]$.
+    \item Ilościowa i jakościowa analiza wpływu wielkości przesunięcia częstotliwościowego na skuteczność klasyfikacji.
+    \item Krytyczne porównanie podejścia architektonicznego (RoPE) z podejściem opartym na augmentacji danych (PitchShift).
+\end{enumerate}
+
+\section{Ograniczenia, ryzyka i plan awaryjny}
+
+\subsection*{Zidentyfikowane ryzyka i mitygacja}
+\begin{enumerate}[leftmargin=2em]
+    \item \textbf{Ryzyko 1 -- Adaptacja modelu po usunięciu APE:} Pretrenowany model AST był trenowany z wykorzystaniem bezwzględnych osadzeń pozycyjnych. Ich nagłe wyzerowanie może początkowo pogorszyć stabilność procesu uczenia i spójność cech.\\
+    \textit{Mitygacja:} Zastosowanie pełnego fine-tuningu, wstępnej fazy rozgrzewki współczynnika uczenia (\textit{linear warm-up}) oraz monitorowanie zbieżności funkcji straty.
+    
+    \item \textbf{Ryzyko 2 -- Ograniczenia tokenizacji AST:} Wstępna analiza architektury AST wykazała, że krok kafelkowania na osi częstotliwości wynosi $S_f = 10$ binów Mel. Niewielkie przesunięcia częstotliwościowe (np. $\pm 2$ półtony) zachodzą wewnątrz pojedynczych patchy spektrogramu i nie powodują zmiany indeksu tokenów.\\
+    \textit{Mitygacja:} Z tego powodu ewaluacja OOD obejmie również większe przesunięcia ($\pm 8, \pm 12$ półtonów), dla których translacja składowych widma przekracza granice kafelków ($\Delta \ge 11 \dots 29$ binów) i rzeczywiście angażuje relatywne mechanizmy RoPE.
+    
+    \item \textbf{Ryzyko 3 -- Brak przewagi nad augmentacją:} Może się okazać, że prostsza augmentacja danych (Model B) osiąga odporność porównywalną lub lepszą niż modyfikacja RoPE (Model C).\\
+    \textit{Mitygacja:} W takim przypadku wyniki nadal będą wartościowe merytorycznie, ponieważ pozwolą rzetelnie porównać koszt implementacyjny modyfikacji architektury z korzyściami osiąganymi przez standardowe techniki inżynierii danych.
+\end{enumerate}
+
+\subsection*{Plan awaryjny}
+Jeżeli pełna dwuwymiarowa implementacja 2D RoPE (uwzględniająca jednocześnie czas i częstotliwość) okaże się zbyt czasochłonna implementacyjnie lub napotka problemy ze stabilnością tokenów specjalnych (`[CLS]`), projekt zostanie ograniczony do **implementacji 1D RoPE wyłącznie wzdłuż pionowej osi częstotliwości**, pozostawiając oś czasu bez rotacji. Pozwoli to w pełni przetestować główną hipotezę badawczą dotyczącą przesunięć wysokości dźwięku przy mniejszym ryzyku technicznym.
+
+\end{document}

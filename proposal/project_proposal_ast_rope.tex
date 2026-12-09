@@ -1,0 +1,166 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[polish]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{geometry}
+\geometry{top=2.5cm, bottom=2.5cm, left=2.2cm, right=2.2cm}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{cite}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=blue,
+    urlcolor=blue
+}
+
+\titleformat{\section}{\large\bfseries}{\Roman{section}.}{0.8em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries}{\Alph{subsection}.}{0.6em}{}
+
+\title{\textbf{\Large Propozycja Projektu Badawczego}\\[0.3em]
+\large Badanie wpływu Rotary Position Embeddings na odporność Audio Spectrogram Transformera na przesunięcia częstotliwościowe w domenie audio}
+
+\author{\textbf{Przedmiot:} Uczenie Głębokie \quad$|$\quad \textbf{Poziom:} Studia Magisterskie}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+\noindent Niniejszy dokument stanowi propozycję projektu badawczego poświęconego ocenie odporności architektury Audio Spectrogram Transformer (AST) na perturbacje wysokości dźwięku (pitch-shift) w zadaniu klasyfikacji barwy instrumentów muzycznych. Weryfikujemy hipotezę, zgodnie z którą zastąpienie standardowych bezwzględnych osadzeń pozycji (Absolute Position Embeddings -- APE) relatywnym mechanizmem Rotary Position Embeddings (2D RoPE) wprowadza pożądany \textit{inductive bias}, redukujący degradację jakości modelu przy zmianach tonacji. Projekt realizowany jest w reżimie transfer learningu na modelu AST pretrenowanym na zbiorze AudioSet, a ewaluacja prowadzona jest na podzbiorze NSynth z wykorzystaniem protokołu Out-of-Distribution (OOD). Praca analizuje fizyczną granularność kafelkowania spektrogramu, izolując efekty translacji wewnątrz-patchowej od translacji między-tokenowej w szerokim zakresie transpozycji ($\pm 12$ półtonów).
+\end{abstract}
+
+\vspace{0.5em}
+
+\section{Wprowadzenie i Problem Badawczy}
+
+Współczesne modele klasyfikacji sygnałów fonicznych oparte na architekturze Transformer, w tym wiodący Audio Spectrogram Transformer (AST; Gong et al., 2021), adaptują bez bezpośrednich modyfikacji założenia wizyjnych transformerów (ViT). Wejściowy spektrogram częstotliwościowo-czasowy traktowany jest analogicznie do dwuwymiarowego obrazu o pojedynczym kanale: zostaje podzielony na siatkę kafelków (\textit{patches}), które po liniowym rzutowaniu tworzą ciąg tokenów wejściowych.
+
+Fundamentalną cechą domyślnej implementacji AST jest wykorzystanie addytywnych, wyuczanych bezwzględnych wektorów pozycji (\textit{Absolute Position Embeddings} -- APE):
+\begin{equation}
+\mathbf{z}_{0} = [\mathbf{x}_{\text{cls}}; \mathbf{x}_{\text{dist}}; \mathbf{E} \mathbf{x}_1; \mathbf{E} \mathbf{x}_2; \dots; \mathbf{E} \mathbf{x}_N] + \mathbf{E}_{\text{pos}},
+\end{equation}
+gdzie $\mathbf{E}_{\text{pos}} \in \mathbb{R}^{(N+2) \times D}$ przypisuje każdemu elementowi sekwencji unikalny, statyczny wektor zależny wyłącznie od jego bezwzględnych współrzędnych na siatce spektrogramu.
+
+W sygnałach audio fizyczne zjawisko zmiany wysokości dźwięku (\textit{pitch-shift}) objawia się jako przesunięcie (translacja) prążków harmonicznych wzdłuż pionowej osi częstotliwości. Barwa instrumentu (\textit{timbre}) oraz tożsamość kategorii fonicznej determinowane są w przeważającej mierze przez \textbf{względne interwały} i relacje harmoniczne (odległości w częstotliwości pomiędzy kolejnymi składowymi $f_0, 2f_0, 3f_0, \dots$), a nie przez ich bezwzględne umiejscowienie w paśmie akustycznym. Sztywne powiązanie cech z bezwzględnymi pozycjami siatki przez APE sprawia, że transpozycja utworu lub zmiana rejestru instrumentu generuje wektory wejściowe odległe w przestrzeni cech od rozkładu treningowego. W konsekwencji modele AST wykazują drastyczną wrażliwość na perturbacje wysokości dźwięku, cechując się słabą generalizacją poza rozkład treningowy (\textit{Out-of-Distribution} -- OOD).
+
+Celem niniejszego projektu jest ocena, czy zastąpienie APE relatywnym kodowaniem pozycji opartym na rotacji fazowej -- Rotary Position Embedding (RoPE; Su et al., 2024), zaadaptowanym do dwuwymiarowej siatki spektrogramu (2D RoPE) -- stanowi skuteczny \textit{inductive bias}, który uodporni mechanizm uwagi (\textit{Self-Attention}) na translacje częstotliwościowe bez konieczności kosztownego dotrenowywania na zniekształconych danych.
+
+\section{Hipoteza Badawcza i Motywacja Analityczna}
+
+\subsection{Hipoteza Badawcza}
+Formułujemy następującą hipotezę roboczą:
+\begin{quote}
+\textit{Zastąpienie bezwzględnych osadzeń pozycji (APE) relatywnym mechanizmem dwuwymiarowych rotacyjnych osadzeń pozycji (2D RoPE) w warstwach Self-Attention architektury AST istotnie ograniczy spadek dokładności klasyfikacji przy znaczących przesunięciach wysokości dźwięku (test OOD), zachowując jednocześnie wysoką skuteczność na danych o niemodyfikowanej tonacji.}
+\end{quote}
+
+\subsection{Motywacja Analityczna i Granularność Siatki Patchy}
+Wizyjno-spektrogramowe transformery dokonują dyskretyzacji wejścia za pomocą warstwy splotowej o określonym rozmiarze jądra (\textit{patch size}) $P$ oraz kroku (\textit{stride}) $S$. W modelu AST dla spektrogramu log-Mel o 128 pasmach częstotliwościowych przyjmuje się:
+\begin{equation}
+P_f = 16 \text{ binów}, \quad S_f = 10 \text{ binów}, \quad N_f = \left\lfloor \frac{128 - 16}{10} \right\rfloor + 1 = 12 \text{ tokenów wzdłuż osi częstotliwości}.
+\end{equation}
+
+Z matematycznego punktu widzenia mechanizm RoPE działa w przestrzeni dyskretnych współrzędnych tokenów $(t, f) \in \mathbb{Z}^2$. Dla pary tokenów o indeksach częstotliwościowych $f_1, f_2$, iloczyn skalarny reprezentacji Query i Key zależy wyłącznie od ich różnicy $\Delta f = f_1 - f_2$:
+\begin{equation}
+\langle \text{RoPE}(\mathbf{q}, f_1), \text{RoPE}(\mathbf{k}, f_2) \rangle = \mathbf{q}^T \mathbf{R}_{\Theta, f_1 - f_2} \mathbf{k}.
+\end{equation}
+
+Zależność ta implikuje kluczowe zjawisko fizyczno-architektoniczne:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Translacja wewnątrz-patchowa (\textit{sub-patch translation}):} Przy małych zmianach wysokości dźwięku (np. $\pm 2$ półtony), harmoniczne przesuwają się na skali Mel o zaledwie $1 \dots 5$ binów. Ponieważ krok siatki wynosi $S_f = 10$ binów, przesunięcie to zachodzi w całości wewnątrz pojedynczego kafelka. Indeksy tokenów $f$ nie ulegają zmianie ($\Delta f = 0$), w związku z czym mechanizm RoPE pozostaje fizycznie nieaktywny wobec tej skali dystorsji. Odpowiedzialność za degradację ponosi wówczas wyłącznie brak niezmienniczości liniowej projekcji splotowej.
+    \item \textbf{Translacja między-tokenowa (\textit{inter-token translation}):} Przy dużych translacjach (np. $\pm 8, \pm 12$ półtonów), przesunięcie składowych harmonicznych osiąga od $11$ do $29$ binów Mel, co odpowiada $\Delta f \in \{\pm 1, \pm 2, \pm 3\}$ pełnym krokom siatki dyskretyzacji. W tym reżimie wzorzec harmoniczny wędruje pomiędzy sąsiadującymi kafelkami.
+\end{enumerate}
+Oczekujemy zatem, że przewaga 2D RoPE nad APE ujawni się selektywnie w reżimie dużych przesunięć ($\ge 6$ półtonów), gdzie APE ulega załamaniu z powodu odmiennych wektorów bezwzględnych, podczas gdy 2D RoPE zachowuje relatywne odległości interwałowe $\Delta f$ pomiędzy tokenami składowych barwy.
+
+\section{Metodologia i Plan Eksperymentów}
+
+\subsection{Zbiór Danych i Zadanie Klasyfikacyjne}
+Badania zostaną przeprowadzone na zbalansowanym podzbiorze zbioru **NSynth** (Neural Audio Synthesis; Engel et al., 2017). Zadaniem sieci jest rozpoznawanie rodziny instrumentu na podstawie pojedynczych, 4-sekundowych próbek audio (próbkowanie 16 kHz). Do eksperymentu selekcjonujemy 4 rodziny instrumentów charakteryzujące się wyrazistą i bogatą strukturą harmoniczną:
+\begin{itemize}[noitemsep]
+    \item \textit{Bass} (tony niskie, silny fundament, wąskie pasmo),
+    \item \textit{Brass} (instrumenty dęte blaszane; gęste, jasne widmo alikwotów),
+    \item \textit{Guitar} (strunowe szarpane; wyrazisty atak i wygasanie harmonicznych),
+    \item \textit{Keyboard} (instrumenty klawiszowe; harmoniczne o stałym stroju temperowanym).
+\end{itemize}
+Taki dobór klas wymusza na sieci poleganie na relacjach spektralnych (barwie), minimalizując wpływ cech niestacjonarnych i szumowych.
+
+\subsection{Architektura i Transfer Learning}
+W celu zagwarantowania stabilności optymalizacji i eliminacji ryzyka niedouczenia modelu na małym zbiorze danych, stosujemy procedurę **Transfer Learningu**. Punktem wyjścia jest oficjalny model pretrenowany `ASTForAudioClassification` (Gong et al., MIT/AudioSet), posiadający 12 warstw Transformer, szerokość ukrytą $D=768$ oraz 12 głów uwagi. Oryginalna głowica klasyfikacyjna zostaje zastąpiona warstwą liniową $\mathbb{R}^{768} \to \mathbb{R}^{4}$.
+
+Trening prowadzony jest z użyciem algorytmu AdamW ($\text{lr} = 5 \times 10^{-5}$, $\text{weight decay} = 10^{-2}$), funkcji straty Cross-Entropy oraz mieszanej precyzji (`bfloat16 AMP`).
+
+\subsection{Ablation Study: Warianty Modeli}
+W celu rzetelnej izolacji wpływu modyfikacji architektonicznej od wpływu wzbogacania danych, w identycznych warunkach optymalizacyjnych wytrenowane i porównane zostaną trzy warianty modelu:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Model A (Baseline -- APE):} Standardowy model AST z zachowanymi pretrenowanymi wektorami APE, trenowany na niemodyfikowanym zbiorze treningowym NSynth.
+    \item \textbf{Model B (Data Augmentation -- APE + PitchShift):} Model identyczny architektonicznie z Modelem A (oryginalne APE), lecz w trakcie procesu uczenia poddawany losowej augmentacji wysokości dźwięku z wykorzystaniem algorytmu \textit{Phase Vocoder} (`torchaudio.transforms.PitchShift`) w zakresie $\Delta s \in [-6, +6]$ półtonów.
+    \item \textbf{Model C (Architectural Surgery -- 2D RoPE):} Wariant z chirurgicznie zmodyfikowaną architekturą:
+    \begin{itemize}[noitemsep]
+        \item Wektory APE zostają wyzerowane i odłączone od grafu obliczeniowego ($\mathbf{E}_{\text{pos}} = \mathbf{0}$).
+        \item W każdej z 12 warstw Self-Attention tensory $\mathbf{Q}$ i $\mathbf{K}$ po projekcji liniowej zostają podzielone na podprzestrzenie czasową i częstotliwościową, po czym poddane osiowej rotacji 2D RoPE:
+        \begin{equation}
+        \mathbf{Q}_{t, f} = \text{RoPE}_{\text{time}}(\mathbf{Q}^{(1)}_{t, f}, t) \;\Vert\; \text{RoPE}_{\text{freq}}(\mathbf{Q}^{(2)}_{t, f}, f).
+        \end{equation}
+        \item Tokeny specjalne (`[CLS]`, `[DISTILLATION]`), nieposiadające fizycznych współrzędnych przestrzennych na spektrogramie, otrzymują neutralną rotację zerową (kąt $\theta = 0$), co zachowuje ich globalny charakter agregujący.
+    \end{itemize}
+\end{enumerate}
+
+\section{Protokół Ewaluacyjny i Test OOD}
+
+\subsection{Podział Danych (Stratified Pitch Split)}
+Aby zagwarantować bezwzględną separację rozkładów i wykluczyć zapamiętanie wysokości dźwięków, zbiór testowy zostanie skonstruowany w oparciu o stratyfikację względem bazowej wysokości dźwięku (\textit{MIDI pitch}):
+\begin{itemize}[noitemsep]
+    \item Zbiór treningowy i walidacyjny: próbki o wysokościach w wybranych rejestrach (np. wysokości parzyste lub zakres centralny).
+    \item Zbiór testowy: próbki o wysokościach nieobecnych w trakcie treningu, co uniemożliwia modelowi powiązanie klasy instrumentu ze specyficznym, bezwzględnym tonem bazowym.
+\end{itemize}
+
+\subsection{Sztuczna Transpozycja i Siatka Testowa OOD}
+Na zbiorze testowym zaimplementowana zostanie systematyczna perturbacja wysokości dźwięku za pomocą transformaty `PitchShift` w siatce 7 punktów ewaluacyjnych:
+\begin{equation}
+\Delta s \in \{-12, -8, -4, 0, +4, +8, +12\} \text{ półtonów}.
+\end{equation}
+Zakres ten obejmuje zarówno przesunięcia w dół, jak i w górę, w tym pełną oktawę ($\pm 12$ st), w której -- jak wykazano analitycznie -- translacja harmonicznych przekracza granicę 2 i 3 tokenów.
+
+\subsection{Metryki Ewaluacyjne}
+Dla każdego punktu siatki transpozycji rejestrowane będą:
+\begin{itemize}[noitemsep]
+    \item **Top-1 Accuracy** (dokładność klasyfikacji wieloklasowej),
+    \item **Macro F1-Score** (metryka uwzględniająca ewentualne dysproporcje czułości pomiędzy rodzinami instrumentów).
+\end{itemize}
+Głównym narzędziem interpretacyjnym będą **krzywe degradacji dokładności** (\textit{Pitch Shift vs Accuracy Curve}), obrazujące tempo spadku jakości każdego z trzech modeli wraz ze wzrostem wielkości przesunięcia OOD.
+
+\section{Ograniczenia i Analiza Ryzyka (Limitations \& Risks)}
+
+W projekcie identyfikujemy trzy krytyczne ryzyka metodologiczne i inżynierskie:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Szok po wycięciu APE (\textit{Representation Shock}):}  
+    Wagi warstw uwagi pretrenowanego modelu AST zostały zoptymalizowane na AudioSet w ścisłej koegzystencji z wektorami APE. Nagłe wyzerowanie APE w Modelu C może spowodować utratę spójności wewnętrznych reprezentacji cech i chwilową destabilizację gradientów.  
+    \textit{Środki zaradcze:} Zastosowanie strategii stopniowego odmrażania wag (\textit{gradual unfreezing}) lub fazy wstępnego rozgrzewania (\textit{linear learning rate warm-up}) przez pierwsze 2 epoki fine-tuningu, pozwalające macierzom projekcji $W_q, W_k$ zaadaptować się do nowej geometrii przestrzeni zrotowanej.
+
+    \item \textbf{Konkurencyjność brutalnej siły augmentacji danych (\textit{Data Augmentation Dominance}):}  
+    Istnieje realne prawdopodobieństwo, że standardowy model APE poddany agresywnej augmentacji PitchShift w trakcie treningu (Model B) osiągnie poziom odporności OOD porównywalny z Modelem C z RoPE.  
+    \textit{Wartość naukowa:} Zjawisko to nie stanowi porażki projektu, lecz cenny wniosek empiryczny określający, czy strukturalny \textit{inductive bias} w architekturze transformera audio jest w stanie przewyższyć prostą i powszechnie stosowaną w inżynierii dźwięku augmentację próbek.
+
+    \item \textbf{Fizyczna rozdzielczość kafelkowania a nieliniowość skali Mel:}  
+    Efektywność 2D RoPE jest ograniczona rozmiarem kafelka ($P_f=16$) i krokiem ($S_f=10$). Wszelkie przesunięcia sub-patchowe ($\Delta \text{bin} < 10$) są dla RoPE niewidoczne, a ponadto skala Mel nieliniowo rozciąga interwały w niskich częstotliwościach (dla basu oktawa to przesunięcie o zaledwie 3–5 binów, podczas gdy dla alikwotów to 29 binów).  
+    \textit{Wartość analityczna:} Identyfikacja tej bariery pozwoli precyzyjnie sformułować wnioski w sekcji dyskusji, wskazując m.in. na konieczność łączenia RoPE z reprezentacjami o stałej rozdzielczości interwałowej, takimi jak Constant-Q Transform (CQT).
+\end{enumerate}
+
+\section*{Literatura}
+\begin{enumerate}[noitemsep, label={[\arabic*]}]
+    \item Gong, Y., Chung, Y. A., \& Glass, J. (2021). AST: Audio Spectrogram Transformer. \textit{Proc. Interspeech 2021}, 571--575.
+    \item Su, J., Ahmed, M., Lu, Y., Pan, S., Bo, W., \& Liu, Y. (2024). RoFormer: Enhanced Transformer with Rotary Position Embedding. \textit{Neurocomputing}, 568, 127063.
+    \item Engel, J., Resnick, C., Roberts, A., Dieleman, S., Norouzi, M., Eck, D., \& Simonyan, K. (2017). Neural Audio Synthesis of Musical Notes with WaveNet Autoencoders. \textit{Proc. ICML 2017}, 1068--1077.
+    \item Dosovitskiy, A., et al. (2020). An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale. \textit{Proc. ICLR 2021}.
+\end{enumerate}
+
+\end{document}
